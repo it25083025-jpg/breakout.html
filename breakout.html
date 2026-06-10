@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>単位ブレイカー</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+  :root {
+    --bg: #0a0a1a;
+    --neon-cyan: #00f5ff;
+    --neon-pink: #ff006e;
+    --neon-yellow: #fff000;
+    --neon-green: #39ff14;
+    --dim: #555577;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body {
+    background: var(--bg);
+    font-family: 'Press Start 2P', monospace;
+    display: flex; flex-direction: column; align-items: center;
+    min-height: 100dvh; overflow: hidden; touch-action: none;
+  }
+  #header {
+    width: 100%; max-width: 420px;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 14px 6px;
+    border-bottom: 1px solid #1a1a3a;
+  }
+  #title { font-size: 9px; color: var(--neon-cyan); text-shadow: 0 0 8px var(--neon-cyan); line-height: 1.6; }
+  #score { font-size: 14px; color: var(--neon-yellow); text-shadow: 0 0 10px var(--neon-yellow); }
+  #score-label { font-size: 7px; color: var(--dim); display: block; margin-bottom: 2px; text-align:right; }
+  #lives-wrap { display:flex; gap:5px; align-items:center; margin-top:4px; justify-content:flex-end; }
+  #lives-label { font-size:7px; color:var(--dim); }
+  .heart { font-size:11px; transition:opacity 0.3s; }
+  .heart.lost { opacity:0.2; }
+  #credits-wrap { font-size:7px; color:var(--dim); margin-top:4px; text-align:right; }
+  #credits { color: var(--neon-green); text-shadow: 0 0 8px var(--neon-green); }
+  #canvas-wrap {
+    position:relative; width:100%; max-width:420px; flex:1;
+    display:flex; align-items:center; justify-content:center;
+  }
+  canvas { display:block; background: var(--bg); }
+  #overlay {
+    position:absolute; inset:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:16px; background:rgba(10,10,26,0.92);
+  }
+  #overlay h1 { font-size:16px; letter-spacing:2px; text-align:center; line-height:1.8; }
+  #overlay .sub { font-size:8px; color:var(--dim); text-align:center; line-height:2.2; }
+  #overlay .final-score { font-size:28px; color:var(--neon-yellow); text-shadow:0 0 16px var(--neon-yellow); }
+  #overlay .final-credits { font-size:13px; color:var(--neon-green); text-shadow:0 0 12px var(--neon-green); }
+  .btn {
+    font-family:'Press Start 2P', monospace; font-size:11px;
+    padding:13px 26px; background:transparent;
+    border:2px solid var(--neon-cyan); color:var(--neon-cyan);
+    cursor:pointer; letter-spacing:2px;
+    text-shadow:0 0 8px var(--neon-cyan);
+    box-shadow:0 0 12px var(--neon-cyan), inset 0 0 8px rgba(0,245,255,0.1);
+  }
+  .btn:active { background:rgba(0,245,255,0.15); }
+  .cyan  { color:var(--neon-cyan);  text-shadow:0 0 10px var(--neon-cyan); }
+  .pink  { color:var(--neon-pink);  text-shadow:0 0 10px var(--neon-pink); }
+  .green { color:var(--neon-green); text-shadow:0 0 10px var(--neon-green); }
+</style>
+</head>
+<body>
+<div id="header">
+  <div id="title">単位<br>BREAKER</div>
+  <div>
+    <div>
+      <span id="score-label">SCORE</span>
+      <span id="score">0</span>
+    </div>
+    <div id="credits-wrap">単位: <span id="credits">0</span></div>
+    <div id="lives-wrap">
+      <span id="lives-label">LIVES</span>
+      <span class="heart" id="h1">❤</span>
+      <span class="heart" id="h2">❤</span>
+      <span class="heart" id="h3">❤</span>
+    </div>
+  </div>
+</div>
+<div id="canvas-wrap">
+  <canvas id="c"></canvas>
+  <div id="overlay">
+    <h1 class="cyan">単位<br>BREAKER</h1>
+    <div class="sub">ブロック = 授業の単位！<br>全部取得して卒業しよう！<br><br>アイテム取得でパドル拡大！</div>
+    <button class="btn" onclick="startGame()">PLAY</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const scoreEl = document.getElementById('score');
+const creditsEl = document.getElementById('credits');
+
+let W, H, dpr;
+let ball, paddle, blocks, score, lives, credits, gameState, animId;
+let particles, floatTexts, items;
+let touchX = null;
+let baseSpeed, speedMult, hitCount;
+const BALL_R = 7;
+const PADDLE_H = 10;
+const ITEM_R = 10;
+
+// 20ブロックのレイアウト: 4列 x 5行
+const BLOCK_COLS = 4;
+const BLOCK_ROWS = 5;
+const BLOCK_GAP = 6;
+
+// 虹色 - 行ごとのhue
+const ROW_HUES = [0, 30, 60, 140, 210, 270, 300];
+
+function hueToRgb(h, s, l) {
+  s /= 100; l /= 100;
+  const k = n => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return `rgb(${Math.round(f(0)*255)},${Math.round(f(8)*255)},${Math.round(f(4)*255)})`;
+}
+
+// 科目名 (20個)
+const SUBJECTS = [
+  '数学I','英語I','物理','化学','歴史',
+  '数学II','英語II','生物','地学','哲学',
+  '統計学','プログラミング','経済','心理','社会',
+  '倫理','芸術','体育','法学','情報'
+];
+
+function resize() {
+  const wrap = document.getElementById('canvas-wrap');
+  dpr = window.devicePixelRatio || 1;
+  W = Math.min(wrap.clientWidth, 420);
+  H = wrap.clientHeight;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.scale(dpr, dpr);
+}
+
+function makeBlocks() {
+  const gap = BLOCK_GAP;
+  const totalGapX = gap * (BLOCK_COLS + 1);
+  const bw = (W - totalGapX) / BLOCK_COLS;
+  const bh = 28;
+  const startY = 55;
+  const list = [];
+  let idx = 0;
+  for (let r = 0; r < BLOCK_ROWS; r++) {
+    for (let c = 0; c < BLOCK_COLS; c++) {
+      if (idx >= 20) break;
+      const hue = (360 / 20) * idx;
+      const color = hueToRgb(hue, 85, 55);
+      const glow  = hueToRgb(hue, 100, 70);
+      list.push({
+        x: gap + c * (bw + gap),
+        y: startY + r * (bh + gap),
+        w: bw, h: bh,
+        color, glow,
+        alive: true,
+        hp: r < 1 ? 2 : 1,
+        subject: SUBJECTS[idx],
+        // アニメ用
+        exploding: false, explodeT: 0,
+        ex: 0, ey: 0
+      });
+      idx++;
+    }
+  }
+  return list;
+}
+
+function initGame() {
+  score = 0; lives = 3; credits = 0;
+  hitCount = 0; speedMult = 1.0;
+  scoreEl.textContent = '0';
+  creditsEl.textContent = '0';
+  ['h1','h2','h3'].forEach(id => document.getElementById(id).className = 'heart');
+  blocks = makeBlocks();
+  particles = []; floatTexts = []; items = [];
+  const pw = W * 0.26;
+  paddle = { x: W/2 - pw/2, y: H - 52, w: pw, h: PADDLE_H, baseW: pw };
+  baseSpeed = W * 0.0085;
+  resetBall();
+}
+
+function resetBall() {
+  const sp = baseSpeed * speedMult;
+  ball = {
+    x: W/2, y: paddle.y - BALL_R - 2,
+    vx: sp * (Math.random() > 0.5 ? 0.7 : -0.7),
+    vy: -sp,
+    r: BALL_R, trail: []
+  };
+}
+
+function startGame() {
+  overlay.style.display = 'none';
+  gameState = 'playing';
+  if (animId) cancelAnimationFrame(animId);
+  initGame();
+  loop();
+}
+
+function showOverlay(html) {
+  overlay.innerHTML = html;
+  overlay.style.display = 'flex';
+}
+
+function updateLivesUI() {
+  ['h1','h2','h3'].forEach((id, i) => {
+    const el = document.getElementById(id);
+    if (el) el.className = 'heart' + (i >= lives ? ' lost' : '');
+  });
+}
+
+// パーティクル爆発
+function spawnParticles(x, y, color) {
+  for (let i = 0; i < 12; i++) {
+    const angle = (Math.PI * 2 / 12) * i + Math.random() * 0.3;
+    const sp = 2.5 + Math.random() * 3.5;
+    particles.push({ x, y, vx: Math.cos(angle)*sp, vy: Math.sin(angle)*sp, life: 1, color, r: 3 + Math.random()*2 });
+  }
+}
+
+// 浮かび上がるテキスト
+function spawnFloat(x, y, text, color) {
+  floatTexts.push({ x, y, text, color, life: 1.0, vy: -1.5 });
+}
+
+// アイテムドロップ（30%の確率）
+function maybeDropItem(x, y) {
+  if (Math.random() < 0.30) {
+    items.push({ x, y, vy: 1.8, r: ITEM_R, alive: true });
+  }
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x+r,y); c.lineTo(x+w-r,y); c.quadraticCurveTo(x+w,y,x+w,y+r);
+  c.lineTo(x+w,y+h-r); c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  c.lineTo(x+r,y+h); c.quadraticCurveTo(x,y+h,x,y+h-r);
+  c.lineTo(x,y+r); c.quadraticCurveTo(x,y,x+r,y);
+  c.closePath();
+}
+
+function loop() {
+  ctx.clearRect(0,0,W,H);
+  drawGrid();
+  update();
+  drawBlocks();
+  drawItems();
+  drawParticles();
+  drawFloatTexts();
+  drawPaddle();
+  drawBall();
+  if (gameState === 'playing') animId = requestAnimationFrame(loop);
+}
+
+function drawGrid() {
+  ctx.strokeStyle = 'rgba(255,255,255,0.025)';
+  ctx.lineWidth = 0.5;
+  for (let x = 0; x < W; x += 22) {
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += 22) {
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+  }
+}
+
+function drawBlocks() {
+  blocks.forEach(b => {
+    // 爆発アニメ中
+    if (b.exploding) {
+      b.explodeT += 0.12;
+      const s = 1 + b.explodeT * 0.5;
+      const a = Math.max(0, 1 - b.explodeT);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.translate(b.ex, b.ey);
+      ctx.scale(s, s);
+      ctx.shadowColor = b.glow; ctx.shadowBlur = 18;
+      ctx.fillStyle = b.color;
+      roundRect(ctx, -b.w/2, -b.h/2, b.w, b.h, 4);
+      ctx.fill();
+      ctx.restore();
+      if (b.explodeT >= 1) b.exploding = false;
+      return;
+    }
+    if (!b.alive) return;
+    ctx.save();
+    ctx.shadowColor = b.glow; ctx.shadowBlur = 9;
+    ctx.fillStyle = b.hp >= 2 ? b.color : b.color + 'bb';
+    roundRect(ctx, b.x, b.y, b.w, b.h, 4);
+    ctx.fill();
+    ctx.strokeStyle = b.glow; ctx.lineWidth = 1; ctx.stroke();
+    // HP2は白ハイライト
+    if (b.hp >= 2) {
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      roundRect(ctx, b.x+3, b.y+3, b.w-6, 3, 2);
+      ctx.fill();
+    }
+    // 科目名
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = '6px "Press Start 2P", monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.shadowBlur = 0;
+    const label = b.subject.length > 5 ? b.subject.slice(0,5) : b.subject;
+    ctx.fillText(label, b.x + b.w/2, b.y + b.h/2);
+    ctx.restore();
+  });
+}
+
+function drawItems() {
+  items.forEach(it => {
+    if (!it.alive) return;
+    ctx.save();
+    ctx.shadowColor = '#fff000'; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.arc(it.x, it.y, it.r, 0, Math.PI*2);
+    ctx.fillStyle = '#fff000'; ctx.fill();
+    ctx.fillStyle = '#0a0a1a';
+    ctx.font = '9px "Press Start 2P", monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('W', it.x, it.y);
+    ctx.restore();
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    if (p.life <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI*2);
+    ctx.fillStyle = p.color; ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawFloatTexts() {
+  floatTexts.forEach(f => {
+    if (f.life <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = f.life;
+    ctx.fillStyle = f.color;
+    ctx.shadowColor = f.color; ctx.shadowBlur = 10;
+    ctx.font = '9px "Press Start 2P", monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(f.text, f.x, f.y);
+    ctx.restore();
+  });
+}
+
+function drawPaddle() {
+  ctx.save();
+  ctx.shadowColor = '#00f5ff'; ctx.shadowBlur = 16;
+  const g = ctx.createLinearGradient(paddle.x, 0, paddle.x + paddle.w, 0);
+  g.addColorStop(0, '#0077aa');
+  g.addColorStop(0.5, '#00f5ff');
+  g.addColorStop(1, '#0077aa');
+  ctx.fillStyle = g;
+  roundRect(ctx, paddle.x, paddle.y, paddle.w, paddle.h, 5);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBall() {
+  ball.trail.forEach((t, i) => {
+    const a = (i / ball.trail.length) * 0.35;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, ball.r * (i / ball.trail.length) * 0.8, 0, Math.PI*2);
+    ctx.fillStyle = `rgba(0,245,255,${a})`; ctx.fill();
+  });
+  ctx.save();
+  ctx.shadowColor = '#00f5ff'; ctx.shadowBlur = 22;
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+  const g = ctx.createRadialGradient(ball.x-2, ball.y-2, 1, ball.x, ball.y, ball.r);
+  g.addColorStop(0, '#ffffff'); g.addColorStop(0.4, '#00f5ff'); g.addColorStop(1, '#0066aa');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.restore();
+}
+
+function update() {
+  if (gameState !== 'playing') return;
+
+  // パーティクル更新
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy; p.vy += 0.1; p.life -= 0.035;
+  });
+
+  // フロートテキスト更新
+  floatTexts.forEach(f => { f.y += f.vy; f.life -= 0.025; });
+
+  // アイテム移動 & パドル衝突
+  items.forEach(it => {
+    if (!it.alive) return;
+    it.y += it.vy;
+    if (it.y - it.r < paddle.y + paddle.h &&
+        it.y + it.r > paddle.y &&
+        it.x > paddle.x && it.x < paddle.x + paddle.w) {
+      it.alive = false;
+      // パドル拡大（最大2倍まで）
+      paddle.w = Math.min(paddle.baseW * 2, paddle.w * 1.35);
+      spawnFloat(it.x, paddle.y - 16, 'パドル拡大！', '#fff000');
+    }
+    if (it.y > H + 20) it.alive = false;
+  });
+
+  // タッチ/マウスでパドル移動
+  if (touchX !== null) {
+    const target = touchX - paddle.w / 2;
+    paddle.x += (target - paddle.x) * 0.22;
+    paddle.x = Math.max(0, Math.min(W - paddle.w, paddle.x));
+  }
+
+  // ボール移動
+  ball.trail.push({ x: ball.x, y: ball.y });
+  if (ball.trail.length > 9) ball.trail.shift();
+
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+
+  // 壁反射
+  if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+  if (ball.x + ball.r > W) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); }
+  if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+
+  // パドル反射
+  const px = paddle.x, py = paddle.y, pw = paddle.w, ph = paddle.h;
+  if (ball.vy > 0 && ball.y + ball.r >= py && ball.y - ball.r <= py + ph &&
+      ball.x >= px && ball.x <= px + pw) {
+    const hit = (ball.x - (px + pw/2)) / (pw/2);
+    const sp = Math.sqrt(ball.vx**2 + ball.vy**2);
+    const angle = hit * 1.1;
+    ball.vx = sp * Math.sin(angle);
+    ball.vy = -Math.abs(sp * Math.cos(angle));
+    ball.y = py - ball.r;
+    hitCount++;
+    // 5ヒットごとにスピードアップ（上限2倍）
+    if (hitCount % 5 === 0 && speedMult < 2.0) {
+      speedMult = Math.min(2.0, speedMult + 0.1);
+      const sp2 = Math.sqrt(ball.vx**2 + ball.vy**2);
+      const factor = (baseSpeed * speedMult) / sp2;
+      ball.vx *= factor; ball.vy *= factor;
+      if (hitCount % 10 === 0) spawnFloat(W/2, H/2, 'SPEED UP!', '#ff006e');
+    }
+  }
+
+  // ボール落下
+  if (ball.y + ball.r > H) {
+    lives--;
+    updateLivesUI();
+    if (lives <= 0) {
+      gameState = 'over';
+      setTimeout(() => showOverlay(`
+        <div class="final-score">${score}</div>
+        <div style="font-size:8px;color:var(--dim);margin-top:-8px">SCORE</div>
+        <div class="final-credits">${credits}単位</div>
+        <h1 class="pink">GAME<br>OVER</h1>
+        <div class="sub">留年確定…<br>もう一度頑張ろう！</div>
+        <button class="btn" onclick="startGame()">RETRY</button>
+      `), 300);
+    } else {
+      resetBall();
+    }
+    return;
+  }
+
+  // ブロック衝突
+  let anyAlive = false;
+  blocks.forEach(b => {
+    if (!b.alive && !b.exploding) return;
+    if (b.exploding) { anyAlive = true; return; }
+    anyAlive = true;
+    const bx = b.x, by = b.y, bw = b.w, bh = b.h;
+    const cx = Math.max(bx, Math.min(ball.x, bx+bw));
+    const cy = Math.max(by, Math.min(ball.y, by+bh));
+    const dx = ball.x - cx, dy = ball.y - cy;
+    if (dx*dx + dy*dy < ball.r*ball.r) {
+      b.hp--;
+      if (b.hp <= 0) {
+        b.alive = false;
+        b.exploding = true;
+        b.explodeT = 0;
+        b.ex = b.x + b.w/2; b.ey = b.y + b.h/2;
+        score += 10;
+        credits += 2;
+        scoreEl.textContent = score;
+        creditsEl.textContent = credits;
+        spawnParticles(b.ex, b.ey, b.color);
+        spawnFloat(b.ex, b.ey - 10, '2単位ゲット！', b.glow);
+        maybeDropItem(b.ex, b.ey);
+      }
+      if (Math.abs(dx) > Math.abs(dy)) ball.vx *= -1;
+      else ball.vy *= -1;
+    }
+  });
+
+  if (!anyAlive) {
+    gameState = 'clear';
+    score += 200;
+    scoreEl.textContent = score;
+    setTimeout(() => showOverlay(`
+      <div class="final-score">${score}</div>
+      <div style="font-size:8px;color:var(--dim);margin-top:-8px">SCORE</div>
+      <div class="final-credits">${credits}単位 取得！</div>
+      <h1 class="green">卒業！</h1>
+      <div class="sub">全単位取得おめでとう！<br>見事卒業です！</div>
+      <button class="btn" onclick="startGame()">RETRY</button>
+    `), 300);
+  }
+}
+
+// タッチ操作
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  touchX = e.touches[0].clientX - canvas.getBoundingClientRect().left;
+}, { passive: false });
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  touchX = e.touches[0].clientX - canvas.getBoundingClientRect().left;
+}, { passive: false });
+canvas.addEventListener('touchend', e => {
+  e.preventDefault(); touchX = null;
+}, { passive: false });
+
+// マウス操作
+canvas.addEventListener('mousemove', e => {
+  touchX = e.clientX - canvas.getBoundingClientRect().left;
+});
+canvas.addEventListener('mouseleave', () => { touchX = null; });
+
+window.addEventListener('resize', () => {
+  resize();
+  if (gameState === 'playing') { initGame(); }
+});
+
+resize();
+</script>
+</body>
+</html>
